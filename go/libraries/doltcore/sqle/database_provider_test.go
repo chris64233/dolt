@@ -16,7 +16,9 @@ package sqle
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	sqle "github.com/dolthub/go-mysql-server"
@@ -211,6 +213,35 @@ func TestCreateDatabaseOverIncompleteDirectory(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIncompleteDatabaseDirUsesStdlibErrorChain(t *testing.T) {
+	target := incompleteDatabaseDirTarget(t)
+	for _, tc := range orphanCases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine, sqlCtx, _ := providerWithOrphanedDir(t, tc.makeOrphan)
+
+			err := ExecuteSqlOnEngine(sqlCtx, engine, "CREATE DATABASE foo;")
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, target), "expected errors.Is to recognize incomplete database directory errors")
+		})
+	}
+}
+
+func incompleteDatabaseDirTarget(t *testing.T) error {
+	t.Helper()
+	target := any(ErrIncompleteDatabaseDir)
+	if err, ok := target.(error); ok {
+		return err
+	}
+
+	newMethod := reflect.ValueOf(target).MethodByName("New")
+	require.True(t, newMethod.IsValid(), "ErrIncompleteDatabaseDir must be usable as an error target")
+	values := newMethod.Call([]reflect.Value{reflect.ValueOf("foo")})
+	require.Len(t, values, 1)
+	err, ok := values[0].Interface().(error)
+	require.True(t, ok, "ErrIncompleteDatabaseDir.New must return an error")
+	return err
 }
 
 func TestCloneDatabaseOverIncompleteDirectory(t *testing.T) {
