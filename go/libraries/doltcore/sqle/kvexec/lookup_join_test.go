@@ -16,17 +16,23 @@ package kvexec
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/dolthub/go-mysql-server/sql"
+	"github.com/dolthub/go-mysql-server/sql/expression"
 	"github.com/dolthub/go-mysql-server/sql/plan"
 	"github.com/dolthub/go-mysql-server/sql/planbuilder"
 	"github.com/dolthub/go-mysql-server/sql/transform"
+	gmstypes "github.com/dolthub/go-mysql-server/sql/types"
+	"github.com/dolthub/vitess/go/sqltypes"
+	"github.com/dolthub/vitess/go/vt/proto/query"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/dtestutils"
 	"github.com/dolthub/dolt/go/libraries/doltcore/sqle"
 	"github.com/dolthub/dolt/go/libraries/doltcore/table/editor"
+	"github.com/dolthub/dolt/go/store/val"
 )
 
 // TestLookupJoin ensures that we trigger the operator replacement for
@@ -187,6 +193,44 @@ func TestLookupJoin(t *testing.T) {
 	}
 }
 
+func TestLookupMappingValidRejectsIncompatibleKeyAfterExtendedType(t *testing.T) {
+	ctx := sql.NewEmptyContext()
+	extType := lookupJoinTestExtendedType{}
+	mapping := &lookupMapping{
+		srcMapping: val.OrdinalMapping{0, 1},
+		srcKd:      lookupJoinTestDescriptor(extType, val.Type{Enc: val.ExtendedAdaptiveEnc}, val.Type{Enc: val.Int64Enc}),
+		targetKb: val.NewTupleBuilder(
+			lookupJoinTestDescriptor(extType, val.Type{Enc: val.ExtendedAdaptiveEnc}, val.Type{Enc: val.Uint64Enc}),
+			nil,
+		),
+		split: 2,
+		keyExprs: []sql.Expression{
+			expression.NewGetField(0, extType, "payload", false),
+			expression.NewGetField(1, gmstypes.Int64, "id", false),
+		},
+		idxColTyps: []sql.ColumnExpressionType{
+			{Type: extType},
+			{Type: extType},
+		},
+	}
+
+	require.False(t, mapping.valid(ctx))
+}
+
+func lookupJoinTestDescriptor(handler lookupJoinTestExtendedType, types ...val.Type) *val.TupleDesc {
+	handlers := make([]val.TupleTypeHandler, len(types))
+	for i, typ := range types {
+		switch typ.Enc {
+		case val.ExtendedEnc, val.ExtendedAddrEnc, val.ExtendedAdaptiveEnc:
+			handlers[i] = handler
+		}
+	}
+	return val.NewTupleDescriptorWithArgs(
+		val.TupleDescriptorArgs{Handlers: handlers},
+		types...,
+	)
+}
+
 func getJoin(ctx *sql.Context, n sql.Node) sql.Node {
 	var j sql.Node
 	transform.NodeWithOpaque(ctx, n, func(ctx *sql.Context, n sql.Node) (sql.Node, transform.TreeIdentity, error) {
@@ -204,4 +248,85 @@ func getJoin(ctx *sql.Context, n sql.Node) sql.Node {
 		})
 	}
 	return j
+}
+
+type lookupJoinTestExtendedType struct{}
+
+var _ sql.ExtendedType = lookupJoinTestExtendedType{}
+
+func (lookupJoinTestExtendedType) CollationCoercibility(*sql.Context) (sql.CollationID, byte) {
+	return sql.Collation_binary, 0
+}
+
+func (lookupJoinTestExtendedType) Compare(context.Context, any, any) (int, error) {
+	panic("unimplemented")
+}
+
+func (lookupJoinTestExtendedType) Convert(context.Context, any) (any, sql.ConvertInRange, error) {
+	panic("unimplemented")
+}
+
+func (lookupJoinTestExtendedType) Equals(other sql.Type) bool {
+	_, ok := other.(lookupJoinTestExtendedType)
+	return ok
+}
+
+func (lookupJoinTestExtendedType) MaxTextResponseByteLength(*sql.Context) uint32 {
+	return 0
+}
+
+func (lookupJoinTestExtendedType) Promote() sql.Type {
+	return lookupJoinTestExtendedType{}
+}
+
+func (lookupJoinTestExtendedType) SQL(*sql.Context, []byte, any) (sqltypes.Value, error) {
+	panic("unimplemented")
+}
+
+func (lookupJoinTestExtendedType) Type() query.Type {
+	return query.Type_VARBINARY
+}
+
+func (lookupJoinTestExtendedType) ValueType() reflect.Type {
+	return reflect.TypeOf([]byte{})
+}
+
+func (lookupJoinTestExtendedType) Zero() any {
+	return []byte(nil)
+}
+
+func (lookupJoinTestExtendedType) String() string {
+	return "lookup_join_test_extended"
+}
+
+func (lookupJoinTestExtendedType) SerializedCompare(context.Context, []byte, []byte) (int, error) {
+	panic("unimplemented")
+}
+
+func (lookupJoinTestExtendedType) SerializeValue(context.Context, any) ([]byte, error) {
+	panic("unimplemented")
+}
+
+func (lookupJoinTestExtendedType) DeserializeValue(context.Context, []byte) (any, error) {
+	panic("unimplemented")
+}
+
+func (lookupJoinTestExtendedType) FormatValue(any) (string, error) {
+	panic("unimplemented")
+}
+
+func (lookupJoinTestExtendedType) SerializationCompatible(val.TupleTypeHandler) bool {
+	panic("unimplemented")
+}
+
+func (lookupJoinTestExtendedType) ConvertSerialized(context.Context, val.TupleTypeHandler, []byte) ([]byte, error) {
+	panic("unimplemented")
+}
+
+func (lookupJoinTestExtendedType) MaxSerializedWidth() sql.ExtendedTypeSerializedWidth {
+	return sql.ExtendedTypeSerializedWidth_Unbounded
+}
+
+func (lookupJoinTestExtendedType) ConvertToType(*sql.Context, sql.ExtendedType, any, byte) (any, sql.ConvertInRange, error) {
+	panic("unimplemented")
 }
