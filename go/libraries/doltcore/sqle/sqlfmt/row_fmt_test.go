@@ -18,8 +18,11 @@ import (
 	"testing"
 
 	"github.com/dolthub/go-mysql-server/sql"
+	gmstypes "github.com/dolthub/go-mysql-server/sql/types"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/dolthub/dolt/go/libraries/doltcore/schema"
+	"github.com/dolthub/dolt/go/libraries/doltcore/schema/typeinfo"
 	_ "github.com/dolthub/dolt/go/libraries/doltcore/sqle"
 	"github.com/dolthub/dolt/go/libraries/doltcore/sqle/sqlfmt"
 )
@@ -66,4 +69,18 @@ func TestRenameTableStmt(t *testing.T) {
 	stmt := sqlfmt.RenameTableStmt(sql.DefaultMySQLSchemaFormatter, "table_name", "new_table_name")
 
 	assert.Equal(t, expectedRenameTableSql, stmt)
+}
+
+func TestSqlRowAsTupleStringAcceptsJSONWrapperForTextColumn(t *testing.T) {
+	payloadCol, err := schema.NewColumnWithTypeInfo("payload", 0, typeinfo.LongTextType, false, "", false, "")
+	assert.NoError(t, err)
+	tableSch := schema.MustSchemaFromCols(schema.NewColCollection(
+		payloadCol,
+	))
+	row := sql.Row{gmstypes.JSONDocument{Val: map[string]interface{}{"key": "value"}}}
+
+	got, err := sqlfmt.SqlRowAsTupleString(sql.NewEmptyContext(), row, tableSch)
+
+	assert.NoError(t, err)
+	assert.Equal(t, `('{\"key\": \"value\"}')`, got)
 }
