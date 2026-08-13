@@ -17,13 +17,17 @@ package dsess
 import (
 	"context"
 	"fmt"
+	"io"
 	"testing"
 
 	"github.com/dolthub/go-mysql-server/sql"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/dolthub/dolt/go/libraries/doltcore/doltdb"
+	"github.com/dolthub/dolt/go/libraries/doltcore/ref"
 	"github.com/dolthub/dolt/go/libraries/doltcore/sqle/dsess/mutexmap"
+	"github.com/dolthub/dolt/go/libraries/doltcore/sqle/globalstate"
 	"github.com/dolthub/dolt/go/store/hash"
 )
 
@@ -102,6 +106,108 @@ func TestInitWithRoots(t *testing.T) {
 		ait.Close()
 		assert.Error(t, ait.waitForInit())
 	})
+}
+
+func TestInitializeTableAutoIncrementReturnsLoadedState(t *testing.T) {
+	table := fakeSequenceRelation{state: doltdb.AutoIncrementState(42)}
+	ait := newTestAutoIncrementTracker("seq_test", table)
+	ait.sequences.Store("seq_test", doltdb.AutoIncrementState(42))
+	sqlCtx := newTestAutoIncrementContext(ait)
+
+	state, ok, err := ait.initializeTableAutoIncrement(sqlCtx, "seq_test", nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, doltdb.AutoIncrementState(42), state)
+}
+
+func newTestAutoIncrementTracker(tableName string, table fakeSequenceRelation) *SequenceTracker[fakeSequenceRelation, doltdb.AutoIncrementState, uint64] {
+	ait := &SequenceTracker[fakeSequenceRelation, doltdb.AutoIncrementState, uint64]{
+		dbName:         "dolt",
+		sequences:      &SyncMap[string, doltdb.AutoIncrementState]{},
+		mm:             mutexmap.NewMutexMap(),
+		init:           make(chan struct{}),
+		cancelInit:     make(chan struct{}),
+		relationSource: fakeRelationSource{tableName: tableName, table: table},
+	}
+	close(ait.init)
+	return ait
+}
+
+func newTestAutoIncrementContext(ait *SequenceTracker[fakeSequenceRelation, doltdb.AutoIncrementState, uint64]) *sql.Context {
+	ws := doltdb.EmptyWorkingSet(ref.NewWorkingSetRef("heads/main"))
+	sessionState := newEmptyDatabaseSessionState()
+	sessionState.dbName = "dolt"
+	sessionState.checkedOutRevSpec = "main"
+	sessionState.globalState = fakeGlobalState{tracker: ait}
+	mainState := sessionState.NewEmptyBranchState("main", RevisionTypeBranch)
+	mainState.workingSet = ws
+	sess := DefaultSession(emptyDatabaseProvider(), nil)
+	sess.dbStates["dolt"] = sessionState
+	sess.SetCurrentDatabase("dolt")
+	return sql.NewContext(context.Background(), sql.WithSession(sess))
+}
+
+type fakeSequenceRelation struct {
+	state doltdb.AutoIncrementState
+}
+
+func (r fakeSequenceRelation) GetSequenceState(context.Context) (doltdb.AutoIncrementState, error) {
+	return r.state, nil
+}
+
+func (r fakeSequenceRelation) HasSequenceState(context.Context) (bool, error) {
+	return true, nil
+}
+
+func (r fakeSequenceRelation) GetSequenceSqlType(context.Context) (sql.Type, bool, error) {
+	return nil, false, nil
+}
+
+func (r fakeSequenceRelation) SetSequenceState(context.Context, doltdb.AutoIncrementState) (fakeSequenceRelation, error) {
+	return r, nil
+}
+
+func (r fakeSequenceRelation) TrySetSequenceState(*sql.Context, doltdb.AutoIncrementState) (fakeSequenceRelation, bool, error) {
+	return r, true, nil
+}
+
+type fakeRelationSource struct {
+	tableName string
+	table     fakeSequenceRelation
+}
+
+func (s fakeRelationSource) GetRelation(context.Context, doltdb.RootValue, doltdb.TableName) (fakeSequenceRelation, string, bool, error) {
+	return s.table, s.tableName, true, nil
+}
+
+func (s fakeRelationSource) GetRelations(context.Context, doltdb.RootValue, func(doltdb.TableName, fakeSequenceRelation) (bool, error)) error {
+	return nil
+}
+
+type fakeGlobalState struct {
+	tracker *SequenceTracker[fakeSequenceRelation, doltdb.AutoIncrementState, uint64]
+}
+
+func (s fakeGlobalState) GetSequenceTracker(*sql.Context, interface{}) (globalstate.SequenceTrackerBase, error) {
+	return s.tracker, nil
+}
+
+func (s fakeGlobalState) AddSequenceTracker(*sql.Context, interface{}, globalstate.SequenceTrackerBase) error {
+	return nil
+}
+
+func (s fakeGlobalState) InitWithRoots(*sql.Context, ...doltdb.Rootish) error {
+	return nil
+}
+
+type emptyRowIter struct{}
+
+func (emptyRowIter) Next(*sql.Context) (sql.Row, error) {
+	return nil, io.EOF
+}
+
+func (emptyRowIter) Close(*sql.Context) error {
+	return nil
 }
 
 type blockingRoot struct {
