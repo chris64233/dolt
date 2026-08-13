@@ -15,10 +15,12 @@
 package val
 
 import (
+	"context"
 	"testing"
 	"unsafe"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTupleDescriptorSize(t *testing.T) {
@@ -40,4 +42,41 @@ func TestTupleDescriptorAddressTypes(t *testing.T) {
 	IterAddressFields(td, func(i int, typ Type) {
 		assert.Equal(t, types[i], typ)
 	})
+}
+
+func TestTupleDescriptorFormatInlineAdaptiveValues(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name  string
+		enc   Encoding
+		write func(*TupleBuilder) error
+	}{
+		{
+			name: "string",
+			enc:  StringAdaptiveEnc,
+			write: func(tb *TupleBuilder) error {
+				return tb.PutAdaptiveStringFromInline(ctx, 0, "duplicate-value")
+			},
+		},
+		{
+			name: "bytes",
+			enc:  BytesAdaptiveEnc,
+			write: func(tb *TupleBuilder) error {
+				return tb.PutAdaptiveBytesFromInline(ctx, 0, []byte("duplicate-value"))
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			td := NewTupleDescriptor(Type{Enc: test.enc})
+			tb := NewTupleBuilder(td, &TestValueStore{})
+			require.NoError(t, test.write(tb))
+
+			tup, err := tb.Build(ctx, testPool)
+			require.NoError(t, err)
+
+			assert.Equal(t, "( duplicate-value )", td.Format(ctx, tup))
+		})
+	}
 }
