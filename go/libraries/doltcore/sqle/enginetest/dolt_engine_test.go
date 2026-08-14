@@ -36,6 +36,7 @@ import (
 	"github.com/dolthub/dolt/go/libraries/doltcore/schema/typeinfo"
 	"github.com/dolthub/dolt/go/libraries/doltcore/sqle"
 	"github.com/dolthub/dolt/go/libraries/doltcore/sqle/dsess"
+	"github.com/dolthub/dolt/go/libraries/doltcore/sqle/resolve"
 	"github.com/dolthub/dolt/go/libraries/doltcore/sqle/statspro"
 	"github.com/dolthub/dolt/go/libraries/utils/config"
 )
@@ -1637,6 +1638,44 @@ func TestNonlocalTable(t *testing.T) {
 func TestNonlocalTablePrepared(t *testing.T) {
 	h := newDoltEnginetestHarness(t)
 	RunNonlocalTableTestsPrepared(t, h)
+}
+
+func TestNonlocalTablesWithSearchPath(t *testing.T) {
+	oldUseSearchPath := resolve.UseSearchPath
+	resolve.UseSearchPath = true
+	defer func() {
+		resolve.UseSearchPath = oldUseSearchPath
+	}()
+
+	h := newDoltEnginetestHarness(t)
+	h.Setup(setup.MydbData)
+	defer h.Close()
+
+	sql.SystemVariables.AddSystemVariables([]sql.SystemVariable{
+		&sql.MysqlSystemVariable{
+			Name:    "search_path",
+			Scope:   sql.GetMysqlScope(sql.SystemVariableScope_Session),
+			Dynamic: true,
+			Type:    gmstypes.NewSystemStringType("search_path"),
+			Default: "public",
+		},
+	})
+
+	engine := mustNewEngine(t, h)
+	ctx := enginetest.NewContext(h)
+	require.NoError(t, ctx.SetSessionVariable(ctx, "search_path", "public"))
+
+	enginetest.RunQueryWithContext(t, engine, h, nil, "CALL DOLT_BRANCH('other')")
+	enginetest.RunQueryWithContext(t, engine, h, nil, "CREATE TABLE global_test (id int primary key, name varchar(100))")
+	enginetest.RunQueryWithContext(t, engine, h, nil, "INSERT INTO global_test VALUES (1, 'one')")
+	enginetest.RunQueryWithContext(t, engine, h, nil, "CREATE TABLE local_test (id int primary key)")
+	enginetest.RunQueryWithContext(t, engine, h, nil, "INSERT INTO dolt_nonlocal_tables (table_name, target_ref, options) VALUES ('global_*', 'main', 'immediate')")
+	enginetest.RunQueryWithContext(t, engine, h, nil, "CALL DOLT_ADD('dolt_nonlocal_tables')")
+	enginetest.RunQueryWithContext(t, engine, h, nil, "CALL DOLT_COMMIT('-m', 'set up nonlocal tables')")
+
+	enginetest.TestQueryWithContext(t, ctx, engine, h, "SELECT * FROM global_test", []sql.Row{{1, "one"}}, nil, nil, nil)
+	enginetest.RunQueryWithContext(t, engine, h, nil, "CALL DOLT_CLEAN('-x')")
+	enginetest.TestQueryWithContext(t, ctx, engine, h, "SELECT * FROM global_test", []sql.Row{{1, "one"}}, nil, nil, nil)
 }
 
 func TestSchemaDiffTableFunction(t *testing.T) {
